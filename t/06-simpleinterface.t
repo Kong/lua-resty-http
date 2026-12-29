@@ -24,6 +24,7 @@ no_long_string();
 run_tests();
 
 __DATA__
+
 === TEST 1: Simple URI interface
 --- http_config eval: $::HttpConfig
 --- config
@@ -64,6 +65,7 @@ OK
 [warn]
 
 
+
 === TEST 2: Simple URI interface HTTP 1.0
 --- http_config eval: $::HttpConfig
 --- config
@@ -102,6 +104,7 @@ OK
 --- no_error_log
 [error]
 [warn]
+
 
 
 === TEST 3 Simple URI interface, params override
@@ -149,6 +152,7 @@ OK
 [warn]
 
 
+
 === TEST 4 Simple URI interface, params override, query as string
 --- http_config eval: $::HttpConfig
 --- config
@@ -191,6 +195,7 @@ OK
 [warn]
 
 
+
 === TEST 5 Simple URI interface, params override, query as string, as leading ?
 --- http_config eval: $::HttpConfig
 --- config
@@ -231,6 +236,8 @@ OK
 [error]
 [warn]
 
+
+
 === TEST 6: Connection is closed on error
 --- http_config eval: $::HttpConfig
 --- config
@@ -269,7 +276,8 @@ nil closed
 lua tcp socket read timed out
 
 
-=== TEST 7: Content-Length is set on POST/PUT/PATCH requests when body is absent
+
+=== TEST 7: Content-Length is set on POST/PUT/PATCH requests when body is explicitly empty
 --- http_config eval: $::HttpConfig
 --- config
     location = /a {
@@ -277,7 +285,7 @@ lua tcp socket read timed out
             for i, method in ipairs({ "POST", "PUT", "PATCH" }) do
               local http = require "resty.http"
               local httpc = http.new()
-              local res, err = httpc:request_uri("http://127.0.0.1:"..ngx.var.server_port.."/b", { method = method })
+              local res, err = httpc:request_uri("http://127.0.0.1:"..ngx.var.server_port.."/b", { method = method, body = "" })
 
               if not res then
                   ngx.log(ngx.ERR, err)
@@ -305,6 +313,7 @@ PATCH Content-Length: 0
 --- no_error_log
 [error]
 [warn]
+
 
 
 === TEST 8: Content-Length is not set on GET requests when body is absent
@@ -336,3 +345,37 @@ Content-Length: nil
 [error]
 [warn]
 
+
+
+=== TEST 9: Error when body is nil for POST/PUT/PATCH requests
+--- http_config eval: $::HttpConfig
+--- config
+    location = /a {
+        content_by_lua '
+            for i, method in ipairs({ "POST", "PUT", "PATCH" }) do
+              local http = require "resty.http"
+              local httpc = http.new()
+              local res, err = httpc:request_uri("http://127.0.0.1:"..ngx.var.server_port.."/b", { method = method })
+
+              if not res then
+                  ngx.say(method, ": ", err)
+              else
+                  ngx.say(method, ": success")
+              end
+            end
+        ';
+    }
+    location = /b {
+        content_by_lua '
+            ngx.say("Should not reach here")
+        ';
+    }
+--- request
+GET /a
+--- response_body
+POST: Request body is nil but POST method expects a body. Use an empty string "" if you want to send an empty body.
+PUT: Request body is nil but PUT method expects a body. Use an empty string "" if you want to send an empty body.
+PATCH: Request body is nil but PATCH method expects a body. Use an empty string "" if you want to send an empty body.
+--- no_error_log
+[error]
+[warn]

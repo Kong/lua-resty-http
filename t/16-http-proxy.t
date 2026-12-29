@@ -844,6 +844,7 @@ GET /lua
                 scheme = "https",
                 host = "127.0.0.1",
                 port = 443,
+                pool_debug = true,
                 proxy_opts = {
                     https_proxy = "http://127.0.0.1:12345",
                     https_proxy_authorization = "Basic ZGVtbzpwYXNz",

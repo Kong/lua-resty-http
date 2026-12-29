@@ -169,7 +169,8 @@ The options table has the following fields:
 * `scheme`: scheme to use, or nil for unix domain socket
 * `host`: target host, or path to a unix domain socket
 * `port`: port on target host, will default to `80` or `443` based on the scheme
-* `pool`: custom connection pool name. Option as per [OpenResty docs](https://github.com/openresty/lua-nginx-module#tcpsockconnect), except that the default will become a pool name constructed using the SSL / proxy properties, which is important for safe connection reuse. When in doubt, leave it blank! The default pool name is logged at `DEBUG` level; proxy credentials only appear in it as an HMAC digest with a random key.
+* `pool`: custom connection pool name. Option as per [OpenResty docs](https://github.com/openresty/lua-nginx-module#tcpsockconnect), except that the default will become a pool name constructed using the SSL / proxy properties, which is important for safe connection reuse. When in doubt, leave it blank!
+* `pool_debug`: set to `true` to log the connection pool name at `DEBUG` level, off by default. Proxy credentials only appear in the pool name as an HMAC digest with a random key
 * `pool_size`: option as per [OpenResty docs](https://github.com/openresty/lua-nginx-module#tcpsockconnect)
 * `backlog`: option as per [OpenResty docs](https://github.com/openresty/lua-nginx-module#tcpsockconnect)
 * `proxy_opts`: sub-table, defaults to the global proxy options set, see [set\_proxy\_options](#set_proxy_options).
@@ -482,6 +483,12 @@ Versioning is strictly based on [Semantic Versioning](https://semver.org/)
 
 * fix: ensure mixing proxied/no_proxy requests are sent correctly
  [#4](https://github.com/Kong/lua-resty-http/pull/4)
+### 0.18.3 (29-Dec-2026)
+
+* fix: keep proxy and authorization credentials out of the error log
+ [#8](https://github.com/Kong/lua-resty-http/pull/8)
+* merge `master` into the release line
+ [#9](https://github.com/Kong/lua-resty-http/pull/9)
 
 # Licence
 
