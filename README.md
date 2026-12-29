@@ -180,6 +180,7 @@ The options table has the following fields:
 * `ssl_send_status_req`: option as per [OpenResty docs](https://github.com/openresty/lua-nginx-module#tcpsocksslhandshake)
 * `ssl_client_cert`: will be passed to `tcpsock:setclientcert`. Requires `ngx_lua_http_module` >= v0.10.23.
 * `ssl_client_priv_key`: as above.
+* `ssl_trusted_store`: a custom trusted CA store (cdata `X509_STORE*`) to verify the server certificate against, passed to `tcpsock:settrustedstore`. Requires a cosocket build with `settrustedstore` support.
 
 ## set\_timeout
 
@@ -458,6 +459,36 @@ Sets the current response based on the given `res`. Ensures that hop-by-hop head
 # Author
 
 James Hurst <james@pintsized.co.uk>, with contributions from @hamishforbes, @Tieske, @bungle et al.
+
+# History
+
+Versioning is strictly based on [Semantic Versioning](https://semver.org/)
+
+### Releasing new versions:
+
+* update changelog below (PR's should be merged including a changelog entry)
+* based on changelog determine new SemVer version
+* create a new rockspec
+* commit as "release x.x.x" (do not include rockspec revision)
+* tag the commit with "x.x.x" (do not include rockspec revision)
+* push commit and tag
+* upload rock to luarocks: `luarocks upload rockspecs/[name] --api-key=abc`
+
+### 0.18.1 (24-Apr-2026)
+
+* feat(ssl): add ssl_trusted_store option to connect for custom CA store
+ [#1](https://github.com/Kong/lua-resty-http/pull/1)
+
+### 0.18.2 (17-Sep-2026)
+
+* fix: ensure mixing proxied/no_proxy requests are sent correctly
+ [#4](https://github.com/Kong/lua-resty-http/pull/4)
+### 0.18.3 (29-Dec-2026)
+
+* fix: keep proxy and authorization credentials out of the error log
+ [#8](https://github.com/Kong/lua-resty-http/pull/8)
+* merge `master` into the release line
+ [#9](https://github.com/Kong/lua-resty-http/pull/9)
 
 # Licence
 

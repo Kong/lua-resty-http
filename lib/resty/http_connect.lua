@@ -58,9 +58,22 @@ client:connect {
     ssl_client_cert = nil,
     ssl_client_priv_key = nil,
 
+    -- Custom trusted CA store (cdata `X509_STORE*`), passed to
+    -- `tcpsock:settrustedstore`. Requires a cosocket build with
+    -- `settrustedstore` support.
+    ssl_trusted_store = nil,
+
     proxy_opts,             -- proxy opts, defaults to global proxy options
 }
 ]]
+-- Clear all proxy state, so that a request which bypasses the proxy is
+-- neither routed through the proxy nor authenticated against it.
+local function disable_proxy(proxy_state)
+    proxy_state.proxy = nil
+    proxy_state.proxy_uri = nil
+    proxy_state.proxy_authorization = nil
+end
+
 local function connect(self, options)
     local sock = self.sock
     if not sock then
@@ -86,6 +99,7 @@ local function connect(self, options)
     -- ssl settings
     local ssl, ssl_reused_session, ssl_server_name
     local ssl_verify, ssl_send_status_req, ssl_client_cert, ssl_client_priv_key
+    local ssl_trusted_store
     if request_scheme == "https" then
         ssl = true
         ssl_reused_session = options.ssl_reused_session
@@ -97,50 +111,38 @@ local function connect(self, options)
         end
         ssl_client_cert = options.ssl_client_cert
         ssl_client_priv_key = options.ssl_client_priv_key
+        ssl_trusted_store = options.ssl_trusted_store
     end
 
     -- proxy related settings
-    local proxy, proxy_uri, proxy_authorization, proxy_host, proxy_port, path_prefix
-    proxy = options.proxy_opts or self.proxy_opts
+    local proxy_state = { proxy = options.proxy_opts or self.proxy_opts }
 
-    if proxy then
+    if proxy_state.proxy then
         if request_scheme == "https" then
-            proxy_uri = proxy.https_proxy
-            proxy_authorization = proxy.https_proxy_authorization
+            proxy_state.proxy_uri = proxy_state.proxy.https_proxy
+            proxy_state.proxy_authorization = proxy_state.proxy.https_proxy_authorization
         else
-            proxy_uri = proxy.http_proxy
-            proxy_authorization = proxy.http_proxy_authorization
-            -- When a proxy is used, the target URI must be in absolute-form
-            -- (RFC 7230, Section 5.3.2.). That is, it must be an absolute URI
-            -- to the remote resource with the scheme, host and an optional port
-            -- in place.
-            --
-            -- Since _format_request() constructs the request line by concatenating
-            -- params.path and params.query together, we need to modify the path
-            -- to also include the scheme, host and port so that the final form
-            -- in conformant to RFC 7230.
-            path_prefix = "http://" .. request_host .. (request_port == 80 and "" or (":" .. request_port))
+            proxy_state.proxy_uri = proxy_state.proxy.http_proxy
+            proxy_state.proxy_authorization = proxy_state.proxy.http_proxy_authorization
         end
-        if not proxy_uri then
-            proxy = nil
-            proxy_authorization = nil
-            path_prefix = nil
+        if not proxy_state.proxy_uri then
+            disable_proxy(proxy_state)
         end
     end
 
-    if proxy and proxy.no_proxy then
+    if proxy_state.proxy and proxy_state.proxy.no_proxy then
         -- Check if the no_proxy option matches this host. Implementation adapted
         -- from lua-http library (https://github.com/daurnimator/lua-http)
-        if proxy.no_proxy == "*" then
+        if proxy_state.proxy.no_proxy == "*" then
             -- all hosts are excluded
-            proxy = nil
+            disable_proxy(proxy_state)
 
         else
             local host = request_host
             local no_proxy_set = {}
             -- wget allows domains in no_proxy list to be prefixed by "."
             -- e.g. no_proxy=.mit.edu
-            for host_suffix in ngx_re_gmatch(proxy.no_proxy, "\\.?([^,]+)") do
+            for host_suffix in ngx_re_gmatch(proxy_state.proxy.no_proxy, "\\.?([^,]+)") do
                 no_proxy_set[host_suffix[1]] = true
             end
 
@@ -154,9 +156,7 @@ local function connect(self, options)
             -- a match or until there's only the TLD left
             repeat
                 if no_proxy_set[host] then
-                    proxy = nil
-                    proxy_uri = nil
-                    proxy_authorization = nil
+                    disable_proxy(proxy_state)
                     break
                 end
 
@@ -167,9 +167,26 @@ local function connect(self, options)
         end
     end
 
-    if proxy then
+    -- When a proxy is used, the target URI must be in absolute-form
+    -- (RFC 7230, Section 5.3.2.). That is, it must be an absolute URI
+    -- to the remote resource with the scheme, host and an optional port
+    -- in place.
+    --
+    -- Since _format_request() constructs the request line by concatenating
+    -- params.path and params.query together, we need to modify the path
+    -- to also include the scheme, host and port so that the final form
+    -- in conformant to RFC 7230.
+    --
+    -- Only compute it once the proxy is confirmed to be used, so that
+    -- requests bypassing the proxy are sent in origin-form.
+    if proxy_state.proxy and request_scheme ~= "https" then
+        proxy_state.path_prefix = "http://" .. request_host ..
+                                  (request_port == 80 and "" or (":" .. request_port))
+    end
+
+    if proxy_state.proxy then
         local proxy_uri_t
-        proxy_uri_t, err = self:parse_uri(proxy_uri)
+        proxy_uri_t, err = self:parse_uri(proxy_state.proxy_uri)
         if not proxy_uri_t then
             return nil, "uri parse error: " .. err
         end
@@ -179,8 +196,8 @@ local function connect(self, options)
             return nil, "protocol " .. tostring(proxy_scheme) ..
                         " not supported for proxy connections"
         end
-        proxy_host = proxy_uri_t[2]
-        proxy_port = proxy_uri_t[3]
+        proxy_state.proxy_host = proxy_uri_t[2]
+        proxy_state.proxy_port = proxy_uri_t[3]
     end
 
     local cert_hash
@@ -238,13 +255,35 @@ local function connect(self, options)
         cert_hash = to_hex(cert_hash) -- convert to hex so that it's printable
     end
 
+    -- Validate ssl_trusted_store early to avoid wasted network I/O
+    if ssl and ssl_trusted_store then
+        if type(ssl_trusted_store) ~= "cdata" then
+            return nil, "bad ssl_trusted_store: cdata expected, got " .. type(ssl_trusted_store)
+        end
+
+        if type(sock.settrustedstore) ~= "function" then
+            return nil, "cannot use ssl_trusted_store without settrustedstore support"
+        end
+    end
+
+    -- Build a hash-based identifier for the trusted store to use in pool
+    -- names. ngx.md5 produces a printable 128-bit hex digest of the cdata
+    -- pointer string so the raw address is not leaked in debug logs; while
+    -- collisions are very unlikely in practice for this purpose, they are not
+    -- impossible.
+    local ssl_trusted_store_id
+    if ssl_trusted_store then
+        ssl_trusted_store_id = ngx.md5(tostring(ssl_trusted_store))
+    end
+
     -- construct a poolname unique within proxy and ssl info
     if not poolname then
         -- The poolname can end up in logs (see `pool_debug`), so only a keyed
         -- digest of the credentials is included, never the raw value.
         local auth_hash
-        if request_scheme == "https" and proxy_authorization then
-            auth_hash = to_hex(ngx_hmac_sha1(pool_hmac_key, proxy_authorization))
+        if request_scheme == "https" and proxy_state.proxy_authorization then
+            auth_hash = to_hex(ngx_hmac_sha1(pool_hmac_key,
+                                             proxy_state.proxy_authorization))
         end
 
         poolname = (request_scheme or "")
@@ -253,9 +292,10 @@ local function connect(self, options)
                    .. ":" .. tostring(ssl)
                    .. ":" .. (ssl_server_name or "")
                    .. ":" .. tostring(ssl_verify)
-                   .. ":" .. (proxy_uri or "")
+                   .. ":" .. (proxy_state.proxy_uri or "")
                    .. ":" .. (auth_hash or "")
                    .. ":" .. (cert_hash or "")
+                   .. ":" .. tostring(ssl_trusted_store_id or "")
         -- in the above we only add the 'proxy_authorization' digest as part of the poolname
         -- when the request is https. Because in that case the CONNECT request (which
         -- carries the authorization header) is part of the connect procedure, whereas
@@ -268,12 +308,12 @@ local function connect(self, options)
 
     -- do TCP level connection
     local tcp_opts = { pool = poolname, pool_size = pool_size, backlog = backlog }
-    if proxy then
+    if proxy_state.proxy then
         -- proxy based connection
-        ok, err = sock:connect(proxy_host, proxy_port, tcp_opts)
+        ok, err = sock:connect(proxy_state.proxy_host, proxy_state.proxy_port, tcp_opts)
         if not ok then
-            return nil, "failed to connect to: " .. (proxy_host or "") ..
-                        ":" .. (proxy_port or "") ..
+            return nil, "failed to connect to: " .. (proxy_state.proxy_host or "") ..
+                        ":" .. (proxy_state.proxy_port or "") ..
                         ": " .. err
         end
 
@@ -289,7 +329,7 @@ local function connect(self, options)
                 path = destination,
                 headers = {
                     ["Host"] = destination,
-                    ["Proxy-Authorization"] = proxy_authorization,
+                    ["Proxy-Authorization"] = proxy_state.proxy_authorization,
                 }
             })
 
@@ -324,13 +364,24 @@ local function connect(self, options)
         -- Experimental mTLS support
         if ssl_client_cert and ssl_client_priv_key then
           if type(sock.setclientcert) ~= "function" then
+              self:close()
               return nil, "cannot use SSL client cert and key without mTLS support"
 
           else
               ok, err = sock:setclientcert(ssl_client_cert, ssl_client_priv_key)
               if not ok then
+                  self:close()
                   return nil, "could not set client certificate: " .. err
               end
+          end
+        end
+
+        -- Custom trusted CA store support
+        if ssl_trusted_store then
+          ok, err = sock:settrustedstore(ssl_trusted_store)
+          if not ok then
+              self:close()
+              return nil, "could not set trusted store: " .. err
           end
         end
 
@@ -346,8 +397,8 @@ local function connect(self, options)
     self.keepalive = true
     self.ssl = ssl
     -- set only for http, https has already been handled
-    self.http_proxy_auth = request_scheme ~= "https" and proxy_authorization or nil
-    self.path_prefix = path_prefix
+    self.http_proxy_auth = request_scheme ~= "https" and proxy_state.proxy_authorization or nil
+    self.path_prefix = proxy_state.path_prefix
 
     return true, nil, ssl_session
 end

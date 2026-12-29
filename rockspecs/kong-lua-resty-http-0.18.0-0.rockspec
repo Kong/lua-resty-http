@@ -1,14 +1,14 @@
-package = "lua-resty-http"
-version = "0.17.2-0"
+package = "kong-lua-resty-http"
+version = "0.18.0-0"
 source = {
-    url = "git://github.com/ledgetech/lua-resty-http",
-    tag = "v0.17.2"
+    url = "git@github.com:Kong/lua-resty-http.git",
+    tag = "0.18.0"
 }
 description = {
     summary = "Lua HTTP client cosocket driver for OpenResty / ngx_lua.",
-    homepage = "https://github.com/ledgetech/lua-resty-http",
+    homepage = "https://github.com/Kong/lua-resty-http",
     license = "2-clause BSD",
-    maintainer = "James Hurst <james@pintsized.co.uk>"
+    maintainer = "Kong Inc."
 }
 dependencies = {
     "lua >= 5.1"
