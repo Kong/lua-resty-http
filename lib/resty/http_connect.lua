@@ -6,9 +6,13 @@ local ngx_log = ngx.log
 local ngx_WARN = ngx.WARN
 local ngx_DEBUG = ngx.DEBUG
 local to_hex = require("resty.string").to_hex
+local resty_random = require("resty.random")
+local ngx_hmac_sha1 = ngx.hmac_sha1
 local ffi_gc = ffi.gc
 local ffi_cast = ffi.cast
 local type = type
+
+local pool_hmac_key = assert(resty_random.bytes(32, true))
 
 local lib_chain, lib_x509, lib_pkey
 local openssl_available, res = xpcall(function()
@@ -236,6 +240,13 @@ local function connect(self, options)
 
     -- construct a poolname unique within proxy and ssl info
     if not poolname then
+        -- The poolname can end up in logs (see `pool_debug`), so only a keyed
+        -- digest of the credentials is included, never the raw value.
+        local auth_hash
+        if request_scheme == "https" and proxy_authorization then
+            auth_hash = to_hex(ngx_hmac_sha1(pool_hmac_key, proxy_authorization))
+        end
+
         poolname = (request_scheme or "")
                    .. ":" .. request_host
                    .. ":" .. tostring(request_port)
@@ -243,9 +254,9 @@ local function connect(self, options)
                    .. ":" .. (ssl_server_name or "")
                    .. ":" .. tostring(ssl_verify)
                    .. ":" .. (proxy_uri or "")
-                   .. ":" .. (request_scheme == "https" and proxy_authorization or "")
+                   .. ":" .. (auth_hash or "")
                    .. ":" .. (cert_hash or "")
-        -- in the above we only add the 'proxy_authorization' as part of the poolname
+        -- in the above we only add the 'proxy_authorization' digest as part of the poolname
         -- when the request is https. Because in that case the CONNECT request (which
         -- carries the authorization header) is part of the connect procedure, whereas
         -- with a plain http request the authorization is part of the actual request.
