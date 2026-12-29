@@ -825,3 +825,95 @@ GET /lua
 --- no_error_log
 [error]
 [warn]
+
+
+
+=== TEST 17: Proxy-Authorization is not written to the error log
+--- http_config
+    lua_package_path "$TEST_NGINX_PWD/lib/?.lua;;";
+    error_log logs/error.log debug;
+--- config
+    location /lua {
+        content_by_lua_block {
+            local http = require "resty.http"
+            http.debug(true)
+            local httpc = http.new()
+
+            -- the CONNECT request fails, we only care about what is logged
+            local ok, err = httpc:connect({
+                scheme = "https",
+                host = "127.0.0.1",
+                port = 443,
+                proxy_opts = {
+                    https_proxy = "http://127.0.0.1:12345",
+                    https_proxy_authorization = "Basic ZGVtbzpwYXNz",
+                },
+            })
+            http.debug(false)
+
+            ngx.say(ok and "unexpected success" or "done")
+        }
+    }
+--- tcp_listen: 12345
+--- tcp_query eval
+qr/Proxy-Authorization: Basic ZGVtbzpwYXNz\r\n/
+--- tcp_reply
+HTTP/1.1 403 Forbidden
+Connection: close
+
+--- request
+GET /lua
+--- response_body
+done
+--- error_log eval
+[
+qr/poolname: https:127\.0\.0\.1:443:true::true:http:\/\/127\.0\.0\.1:12345:[0-9a-f]{40}:/,
+"Proxy-Authorization: [REDACTED]",
+]
+--- no_error_log
+ZGVtbzpwYXNz
+[error]
+
+
+
+=== TEST 18: Authorization headers are redacted in the debug log only
+--- http_config
+    lua_package_path "$TEST_NGINX_PWD/lib/?.lua;;";
+    error_log logs/error.log debug;
+--- config
+    location /lua {
+        content_by_lua_block {
+            local http = require "resty.http"
+            http.debug(true)
+            local httpc = http.new()
+
+            assert(httpc:connect({ scheme = "http", host = "127.0.0.1", port = 12345 }))
+            local res, err = httpc:request({
+                headers = {
+                    ["authorization"] = "Bearer secret-token",
+                    ["Proxy-Authorization"] = "Basic ZGVtbzpwYXNz",
+                },
+            })
+            http.debug(false)
+
+            ngx.say(res and res.status or err)
+        }
+    }
+--- tcp_listen: 12345
+--- tcp_query eval
+qr/(?=.*Authorization: Bearer secret-token\r\n)(?=.*Proxy-Authorization: Basic ZGVtbzpwYXNz\r\n)/is
+--- tcp_reply
+HTTP/1.1 200 OK
+Content-Length: 0
+Connection: close
+
+--- request
+GET /lua
+--- error_log eval
+[
+qr/^Authorization: \[REDACTED\]/mi,
+qr/^Proxy-Authorization: \[REDACTED\]/mi,
+]
+--- no_error_log
+secret-token
+ZGVtbzpwYXNz
