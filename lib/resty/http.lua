@@ -673,6 +673,13 @@ local function _handle_continue(sock, body)
 end
 
 
+-- Masks credentials in a formatted request, for logging only.
+local function _redact_request(req)
+    return (ngx_re_gsub(req, "^((?:Proxy-)?Authorization:)[^\\r\\n]*",
+                        "$1 [REDACTED]", "ijom"))
+end
+
+
 function _M.send_request(self, params)
     -- Apply defaults
     setmetatable(params, { __index = DEFAULT_PARAMS })
@@ -767,7 +774,7 @@ function _M.send_request(self, params)
 
     -- Format and send request
     local req = _format_request(self, params)
-    if DEBUG then ngx_log(ngx_DEBUG, "\n", req) end
+    if DEBUG then ngx_log(ngx_DEBUG, "\n", _redact_request(req)) end
     local bytes, err = sock:send(req)
 
     if not bytes then
